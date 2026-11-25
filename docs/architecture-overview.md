@@ -562,7 +562,7 @@ sina värden ur tabellen och fungerar som en CSV-rad.
   rad är gratis och direkt. Bilderna tas genom seek per bildruta (exakt, till skillnad från
   snabbspolning), i ordning med en egen tracker i VIDEO-läge. Hastighet 30/15/10 bilder per
   sekund. "Analyse again" kör om och räknar om raderna. Vänster/höger hand följer samma
-  byte som kameran (MediaPipe antar spegelvänd bild). En webm från MediaRecorder saknar
+  byte som kameran (MediaPipe antar spegelvänd bild). Blir det ändå fel väg för en video (en spegelvänd inspelning, till exempel) byter knappen **Swap left/right** på handanalysen plats på de två händerna i tabellen (`swapHands`), skriver om CSV-filen och räknar om raderna. En webm från MediaRecorder saknar
   längd i headern; `ensureDuration()` hittar den.
 - **Lagring** (`js/input/landmark-table.js`): `Data/<video>.<modell>.csv` — `time` i
   sekunder, sedan `<punkt>x/y/z` (ansiktet bara x/y, tre decimaler; övriga fyra), tomt där
@@ -592,11 +592,15 @@ sina värden ur tabellen och fungerar som en CSV-rad.
   inspelningen själv och sparas. Under inspelningen visas tid och storlek (orange över 100 MB).
   "Use as video input" öppnar filen i Video-sektionen (frågar först om en video med rader redan
   är öppen) och fäller upp sektionen; filen finns också alltid under *From the project…*.
-- **Ljud i WAXML-grafen — inte byggt:** `MediaStreamAudioSourceNode` i waxml.js har ett
-  färdigt `initStream(stream)`, men finns ett sådant element i dokumentet ber waxml.js om
-  mikrofonen och matar den in i noden. Videoljudet kan alltså inte skickas dit utan att
-  mikrofonfrågan följer med; det behöver ett eget element (eller ett attribut som hoppar över
-  mikrofonen) i waxml.js. Se Hans.
+- **Ljud i WAXML-grafen — förberett, väntar på waxml.js (2026-11-24):** videons ljud ska gå in
+  i grafen via ett eget `<MediaElementAudioSourceNode element="#video"/>` (inte via
+  `MediaStreamAudioSourceNode`, som ber om mikrofonen). Förslaget till waxml.js-ändringarna
+  ligger i `docs/waxml-audio-sources-spec.md`. WAW-sidan (`js/waxml-integration/video-sound.js`,
+  rena delen i `sound-node.js`, prov `node scripts/test-video-sound.mjs`) är stum tills
+  `window.waxml.mediaElements` är en `Map` och schemat känner elementet; då registreras
+  `<video>` under nyckeln `video`, ett element läggs på rotnivå om inget pekar på det, och
+  högtalarknappen sätter `muted` på elementet (vilket tystar grafen). Transporten anropar
+  `waxml.init()` vid PLAY så att kontexten är vaken. Mikrofonen berörs inte.
 
 ## View-meny, Library (DEMO) och Share-dialogen (nytt, 2026-09-10/13)
 

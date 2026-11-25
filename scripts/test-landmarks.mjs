@@ -2,7 +2,7 @@
 // the gap filling in data-series.js).
 //   node scripts/test-landmarks.mjs
 import assert from "node:assert/strict";
-import { createTable, frameAt, landmarksToCsv, parseLandmarkCsv, pointAt, setFrame } from "../js/input/landmark-table.js";
+import { createTable, frameAt, landmarksToCsv, parseLandmarkCsv, pointAt, setFrame, swapHands } from "../js/input/landmark-table.js";
 import { measureSeries } from "../js/input/video-series.js";
 import { fillGaps } from "../js/input/data-series.js";
 import { buildDataset, guessLayout } from "../js/input/data-series.js";
@@ -104,6 +104,19 @@ test("a distance between two points is calibrated by the video itself", () => {
 	[0.1, 0.3, 0.5].forEach((x, f) => setFrame(t, f, { pose0: { x: 0, y: 0, z: 0 }, pose1: { x, y: 0, z: 0 } }));
 	const { values } = measureSeries(t, ["pose0", "pose1"], "both", 1);
 	assert.ok(Math.abs(values[0]) < 1e-9 && Math.abs(values[1] - 0.5) < 1e-6 && Math.abs(values[2] - 1) < 1e-9);
+});
+
+test("swapHands: the two hands change places, other points stay", () => {
+	const t = createTable("hands", [0, 1]);
+	setFrame(t, 0, { leftHand8: { x: 0.1, y: 0.2, z: 0 }, rightHand8: { x: 0.8, y: 0.7, z: 0 } });
+	setFrame(t, 1, { leftHand8: { x: 0.3, y: 0.3, z: 0 } }); // only one hand found
+	swapHands(t);
+	assert.deepEqual(pointAt(t, "rightHand8", 0), { x: Math.fround(0.1), y: Math.fround(0.2), z: 0 });
+	assert.deepEqual(pointAt(t, "leftHand8", 0), { x: Math.fround(0.8), y: Math.fround(0.7), z: 0 });
+	assert.equal(pointAt(t, "leftHand8", 1), null);
+	assert.ok(pointAt(t, "rightHand8", 1));
+	swapHands(t);
+	assert.ok(pointAt(t, "leftHand8", 1));
 });
 
 console.log(failures ? `\n${failures} failed` : "\nall passed");

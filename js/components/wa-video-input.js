@@ -8,7 +8,7 @@ import { armMapping, mappingFromPick } from "../input/target-pills.js";
 import { SERIES_ROW_CSS, SeriesRow } from "../input/series-row.js";
 import { MODEL_LABELS as MODEL_NAMES } from "../input/mediapipe.js";
 import { ANALYSIS_RATES, analyzeVideo, ensureDuration } from "../input/video-analysis.js";
-import { frameAt, landmarksToCsv, parseLandmarkCsv, pointAt } from "../input/landmark-table.js";
+import { frameAt, landmarksToCsv, parseLandmarkCsv, pointAt, swapHands } from "../input/landmark-table.js";
 import { formatNumber, parseCsv, parseNumber, sniffCsv, stringifyCsv } from "../input/csv-parse.js";
 import { fillGaps, refreshSeries, seriesValues } from "../input/data-series.js";
 import { readCell, writeCells } from "../input/csv-edit.js";
@@ -16,6 +16,7 @@ import { measureSeries } from "../input/video-series.js";
 import { angularOrder } from "../input/measures.js";
 import { LARGE_VIDEO_BYTES, VIDEO_NAME_RE, storeVideo } from "../input/video-files.js";
 import { colorForIndex, slug } from "./wa-data-input.js";
+import { attachVideoSound, detachVideoSound, wakeAudio } from "../waxml-integration/video-sound.js";
 
 // The INPUT panel's "Video" section: a video file as an input source next to the live
 // camera. The same trackers (hand / body / face) are run over the whole file once, the
@@ -29,7 +30,9 @@ import { colorForIndex, slug } from "./wa-data-input.js";
 //   Storage    Data/<video>.<model>.csv — `time`, then x/y(/z) per point (landmark-table.js).
 //   Clock      the video is the play bar's clock (inputTransport.setTimebase): the length is
 //              the video's, and play / stop / scrub / zoom move the picture and the data
-//              together. The video's own sound plays (the speaker button mutes it).
+//              together. The video's own sound plays (the speaker button mutes it); once
+//              waxml.js takes media elements into the graph it goes there instead
+//              (waxml-integration/video-sound.js).
 //   Gaps       a point missing in some pictures is bridged by a line when it is gone for at
 //              most half a second, else the last value is held (video-series.js).
 //
@@ -380,7 +383,10 @@ export class WaVideoInput extends HTMLElement {
 			set playbackRate(r) {
 				this._v.playbackRate = r;
 			},
-			play: () => this._videoEl.play(),
+			play: () => {
+				wakeAudio(); // the engine's context must be awake if the sound goes through the graph
+				return this._videoEl.play();
+			},
 			pause: () => this._videoEl.pause(),
 			_v: this._videoEl
 		};
@@ -656,6 +662,7 @@ export class WaVideoInput extends HTMLElement {
 		this._running?.abort.abort();
 		this._releaseClock();
 		this._videoEl.pause();
+		detachVideoSound(this._videoEl);
 		this._videoEl.removeAttribute("src");
 		this._videoEl.load();
 		URL.revokeObjectURL(this._item.url);
@@ -677,6 +684,9 @@ export class WaVideoInput extends HTMLElement {
 	_applySound() {
 		const muted = !!this._item?.muted;
 		this._videoEl.muted = muted;
+		// With a waxml.js that takes media elements into the graph the sound goes there
+		// (muted still silences it); otherwise the <video> plays by itself.
+		if (this._item) attachVideoSound(this._videoEl, !muted);
 		this._soundBtn.textContent = muted ? "🔇" : "🔊";
 		this._soundBtn.classList.toggle("active", muted);
 	}
@@ -751,6 +761,20 @@ export class WaVideoInput extends HTMLElement {
 		}
 	}
 
+	// The two hands of the table change places (see swapHands): written to the file, and the
+	// rows that measure from it read their values anew. A row whose values were changed by hand
+	// keeps them.
+	_swapHands() {
+		const item = this._item;
+		const t = item?.tables.hands;
+		if (!t) return;
+		swapHands(t.table);
+		t.file = this._writeTable("hands", t.table);
+		item.rows.filter((r) => r.entry.model === "hands" && !r.track).forEach((r) => this._remeasure(r, t.table));
+		this._renderAnalysis();
+		this._dispatchStateChange();
+	}
+
 	_renderAnalysis() {
 		const el = this._analysisEl;
 		el.innerHTML = "";
@@ -779,7 +803,17 @@ export class WaVideoInput extends HTMLElement {
 				again.title = "Run the analysis anew at the speed chosen below (the rows keep their targets)";
 				again.disabled = !!this._running;
 				again.addEventListener("click", () => this._ensureTable(model, { force: true }));
-				line(text(`✓ ${MODEL_NAMES[model]}: ${t.table.times.length.toLocaleString("en-US")} pictures, all points`, "done"), text(`· ${t.file}`), again);
+				const nodes = [text(`✓ ${MODEL_NAMES[model]}: ${t.table.times.length.toLocaleString("en-US")} pictures, all points`, "done"), text(`· ${t.file}`), again];
+				if (model === "hands") {
+					const swap = document.createElement("button");
+					swap.type = "button";
+					swap.className = "btn";
+					swap.textContent = "Swap left/right";
+					swap.title = "If the right hand is called leftHand (and the other way round) in this video, click to let the two hands change places — in the table, the file and the rows (the rows keep their targets)";
+					swap.addEventListener("click", () => this._swapHands());
+					nodes.push(swap);
+				}
+				line(...nodes);
 			}
 			if (this._notes[model]) line(text(this._notes[model], "error"));
 		}

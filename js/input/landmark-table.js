@@ -51,6 +51,30 @@ export function setFrame(table, frame, points) {
 	}
 }
 
+// Lets the two hands change places: leftHand0..20 and rightHand0..20 swap all their values,
+// in every picture. For a video where the tracker's idea of which hand is which came out the
+// wrong way round (it judges from the shape of the hand, assuming a mirrored picture).
+export function swapHands(table) {
+	const { labels, axes } = table;
+	const stride = labels.length * axes.length;
+	const frames = table.times.length;
+	for (let k = 0; k < 21; k++) {
+		const l = labels.indexOf(`leftHand${k}`);
+		const r = labels.indexOf(`rightHand${k}`);
+		if (l < 0 || r < 0) continue;
+		for (let f = 0; f < frames; f++) {
+			for (let a = 0; a < axes.length; a++) {
+				const i = f * stride + l * axes.length + a;
+				const j = f * stride + r * axes.length + a;
+				const v = table.values[i];
+				table.values[i] = table.values[j];
+				table.values[j] = v;
+			}
+		}
+	}
+	return table;
+}
+
 // { x, y, z? } of a point in a frame, or null when it was not found there.
 export function pointAt(table, label, frame) {
 	const l = table.labelIndex?.get(label) ?? table.labels.indexOf(label);
