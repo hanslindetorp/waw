@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autoplay-test: värdsidan</title>
+<style>
+	body { margin: 0 auto; padding: 16px; max-width: 760px; font: 16px/1.5 system-ui, sans-serif; background: #fff; color: #111; }
+	h1 { font-size: 1.3rem; margin: 0 0 8px; }
+	h2 { font-size: 1.05rem; margin: 18px 0 6px; }
+	nav { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+	nav a { padding: 8px 14px; border: 2px solid #ccc; border-radius: 8px; color: #111; text-decoration: none; }
+	nav a.current { border-color: #1668c1; background: #e8f1fb; }
+	button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 2px solid #1668c1; background: #1668c1; color: #fff; }
+	button.answer { background: #fff; color: #111; border-color: #999; padding: 8px 20px; }
+	button.answer.chosen { border-color: #1668c1; background: #e8f1fb; }
+	button:disabled { opacity: 0.4; }
+	iframe { width: 100%; height: 170px; border: 2px dashed #888; border-radius: 8px; margin-top: 10px; }
+	.question { display: none; margin: 8px 0; }
+	.question.show { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+	table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+	td, th { border: 1px solid #ccc; padding: 4px 6px; text-align: left; vertical-align: top; }
+	textarea { width: 100%; height: 110px; font: 11px ui-monospace, Menlo, monospace; margin-top: 8px; }
+	.note { background: #fff6d6; border-radius: 8px; padding: 8px 12px; }
+	#status { color: #555; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<h1>Autoplay-test: kan en värdsida starta ljudet i en inbäddad spelare?</h1>
+<div class="note">Innan du börjar: höj volymen och <b>stäng av ljudlöst läge</b> (Kontrollcenter; ljudlöst läge kan tysta Web Audio helt). Kör varianterna i ordning, A till D. Varje variant laddar om sidan, så att inget tidigare klick räknas.</div>
+<nav id="nav"></nav>
+<h2 id="title"></h2>
+<p id="instructions"></p>
+<div id="controls"></div>
+<div id="frame"></div>
+<p id="status">Laddar spelaren…</p>
+<div id="questions"></div>
+
+<h2>Sammanställning</h2>
+<table id="summary"></table>
+<p><button id="copy" type="button">Kopiera resultatet</button> <button id="clear" type="button" class="answer">Rensa</button></p>
+<textarea id="report" readonly aria-label="Resultat att kopiera"></textarea>
+
+<script>
+// The host page of the autoplay test: it stands for any web page that embeds a WAW player.
+// The player must be on ANOTHER SITE, or the test says nothing about the real thing:
+//   locally   localhost ↔ 127.0.0.1 (the same server, two sites)
+//   published hanslindetorp.github.io ↔ waxml.org
+(() => {
+	const PUBLISHED = {
+		"hanslindetorp.github.io": "https://waxml.org/waw/spikes/embed-autoplay/player.html",
+		"waxml.org": "https://hanslindetorp.github.io/waw/spikes/embed-autoplay/player.html"
+	};
+	function playerUrl() {
+		const other = { localhost: "127.0.0.1", "127.0.0.1": "localhost" }[location.hostname];
+		if (other) {
+			const url = new URL("player.html", location.href);
+			url.hostname = other;
+			return url.href;
+		}
+		return PUBLISHED[location.hostname] || null;
+	}
+
+	const VARIANTS = {
+		A: {
+			title: "A. Inget klick alls",
+			text: "Rör inte skärmen. Spelaren försöker spela av sig själv (förväntat: inget ljud). Vänta några sekunder och svara sedan.",
+			allow: "autoplay",
+			parts: [{ key: "A", question: "Hörde du de tre låga tonerna?" }]
+		},
+		B: {
+			title: "B. Klick på värdsidan, iframe utan allow",
+			text: "Tryck på den blå knappen här nedanför (den ligger på värdsidan). Tryck inte i ramen.",
+			allow: "",
+			parts: [{ key: "B", question: "Hörde du de tre låga tonerna?" }]
+		},
+		C: {
+			title: "C. Klick på värdsidan, iframe med allow=\"autoplay\"",
+			text: "Tryck på den blå knappen här nedanför (den ligger på värdsidan). Tryck inte i ramen.",
+			allow: "autoplay",
+			parts: [{ key: "C", question: "Hörde du de tre låga tonerna?" }]
+		},
+		D: {
+			title: "D. Klick i ramen, sedan styrning utifrån",
+			text: "Tryck på knappen INUTI ramen (den streckade rutan). Vänta sedan utan att röra skärmen: efter fyra sekunder ber värdsidan om tre HÖGA toner, helt utan klick.",
+			allow: "autoplay",
+			parts: [
+				{ key: "D1", question: "Steg 1: hörde du de låga tonerna när du tryckte i ramen?" },
+				{ key: "D2", question: "Steg 2: hörde du de höga tonerna fyra sekunder senare?" }
+			]
+		}
+	};
+
+	const STORE = "waw-autoplay-test";
+	const read = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } };
+	let results = read();
+	const save = () => { try { localStorage.setItem(STORE, JSON.stringify(results)); } catch { /* private window: the report below still works until reload */ } };
+
+	const id = VARIANTS[new URLSearchParams(location.search).get("v")] ? new URLSearchParams(location.search).get("v") : "A";
+	const variant = VARIANTS[id];
+	const $ = (sel) => document.getElementById(sel);
+
+	Object.keys(VARIANTS).forEach((k) => {
+		const a = document.createElement("a");
+		a.href = `?v=${k}`;
+		a.textContent = k;
+		if (k === id) a.className = "current";
+		$("nav").appendChild(a);
+	});
+	$("title").textContent = variant.title;
+	$("instructions").textContent = variant.text;
+
+	function technical(r) {
+		if (!r) return "–";
+		return `${r.before}→${r.after}, klockan ${r.clockRuns ? "går" : "står"}${r.error ? `, fel: ${r.error}` : ""}`;
+	}
+	function renderSummary() {
+		const rows = Object.values(VARIANTS).flatMap((v) => v.parts.map((p) => {
+			const r = results[p.key] || {};
+			return [p.key, r.heard || "–", technical(r.tech)];
+		}));
+		const table = $("summary");
+		table.textContent = "";
+		[["Test", "Hörde du ljud?", "Enligt webbläsaren"], ...rows].forEach((cells, i) => {
+			const tr = table.insertRow();
+			cells.forEach((c) => {
+				const cell = document.createElement(i ? "td" : "th");
+				cell.textContent = c;
+				tr.appendChild(cell);
+			});
+		});
+		$("report").value = `Autoplay-test\n${navigator.userAgent}\nvärd: ${location.host}\n` + rows.map((r) => r.join(" | ")).join("\n");
+	}
+
+	variant.parts.forEach((part) => {
+		const div = document.createElement("div");
+		div.className = "question";
+		div.id = `q-${part.key}`;
+		div.append(`${part.question} `);
+		["Ja", "Nej"].forEach((answer) => {
+			const b = document.createElement("button");
+			b.type = "button";
+			b.className = "answer" + (results[part.key]?.heard === answer ? " chosen" : "");
+			b.textContent = answer;
+			b.addEventListener("click", () => {
+				results[part.key] = { ...results[part.key], heard: answer };
+				save();
+				div.querySelectorAll("button").forEach((x) => x.classList.toggle("chosen", x === b));
+				renderSummary();
+			});
+			div.appendChild(b);
+		});
+		$("questions").appendChild(div);
+	});
+
+	$("copy").addEventListener("click", async () => {
+		try {
+			await navigator.clipboard.writeText($("report").value);
+			$("copy").textContent = "Kopierat";
+		} catch {
+			$("report").select();
+			$("copy").textContent = "Markera och kopiera texten nedanför";
+		}
+	});
+	$("clear").addEventListener("click", () => { results = {}; save(); renderSummary(); document.querySelectorAll(".answer.chosen").forEach((b) => b.classList.remove("chosen")); });
+	renderSummary();
+
+	const src = playerUrl();
+	if (!src) {
+		$("status").textContent = "Det här testet måste köras från localhost, hanslindetorp.github.io eller waxml.org.";
+		return;
+	}
+	const origin = new URL(src).origin;
+	const iframe = document.createElement("iframe");
+	// What the real embed would use: scripts and the player's own origin, nothing more.
+	iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+	if (variant.allow) iframe.setAttribute("allow", variant.allow);
+	iframe.title = "Spelaren";
+
+	const send = (message) => iframe.contentWindow.postMessage(message, origin);
+	let playButton = null;
+	let ready = false;
+	if (id === "B" || id === "C") {
+		playButton = document.createElement("button");
+		playButton.type = "button";
+		playButton.textContent = "▶ Spela (knapp på värdsidan)";
+		playButton.disabled = true;
+		// The message is posted straight from the click.
+		playButton.addEventListener("click", () => send({ waw: "play", pitch: "low", how: "klick på värdsidan" }));
+		$("controls").appendChild(playButton);
+	}
+
+	window.addEventListener("message", (e) => {
+		if (e.source !== iframe.contentWindow || e.origin !== origin || !e.data) return;
+		if (e.data.waw === "ready" && !ready) {
+			ready = true;
+			$("status").textContent = `Spelaren är laddad från ${new URL(src).host}.`;
+			if (playButton) playButton.disabled = false;
+			if (id === "A") setTimeout(() => send({ waw: "play", pitch: "low", how: "inget klick" }), 500);
+			if (id === "D") send({ waw: "show-button" });
+		}
+		if (e.data.waw === "result") {
+			const result = e.data.result;
+			const second = id === "D" && result.pitch === "high";
+			const key = id === "D" ? (second ? "D2" : "D1") : id;
+			results[key] = { ...results[key], tech: result };
+			save();
+			renderSummary();
+			$(`q-${key}`).classList.add("show");
+			$("status").textContent = `Webbläsaren säger: ${technical(result)}. Svara på frågan nedanför.`;
+			if (id === "D" && !second) {
+				$("status").textContent += " Vänta: höga toner om fyra sekunder, rör inte skärmen.";
+				setTimeout(() => send({ waw: "play", pitch: "high", how: "utifrån, utan klick" }), 4000);
+			}
+		}
+	});
+
+	iframe.src = src;
+	$("frame").appendChild(iframe);
+	setTimeout(() => { if (!ready) $("status").textContent = `Spelaren svarar inte. Finns ${src} uppladdad?`; }, 8000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autoplay-test: spelaren</title>
+<style>
+	body { margin: 0; padding: 10px; font: 15px/1.4 system-ui, sans-serif; background: #17191c; color: #eee; }
+	button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 2px solid #4fa3ff; background: #1f2937; color: #fff; }
+	#start { display: none; margin-top: 8px; }
+	#log { font: 12px/1.4 ui-monospace, Menlo, monospace; color: #9aa; margin-top: 8px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!-- A stand-in for the embedded WAW player, plain Web Audio only (no waxml.js), so that the
+     test measures the browser's autoplay rules and nothing else. It makes a sound when the
+     page around it asks (postMessage) or when its own button is pressed, and tells that page
+     what happened. It only makes beeps, so it takes commands from whichever page embeds it. -->
+<div>Spelaren (i en iframe på <b id="where"></b>)</div>
+<button id="start" type="button">▶ Starta ljudet (knapp i ramen)</button>
+<div id="log"></div>
+<script>
+(() => {
+	const log = (text) => { document.getElementById("log").textContent += text + "\n"; };
+	document.getElementById("where").textContent = location.host;
+	let ctx = null;
+
+	// Three short beeps. "low" and "high" are easy to tell apart by ear.
+	function beeps(pitch) {
+		const base = pitch === "high" ? 880 : 330;
+		const t0 = ctx.currentTime + 0.05;
+		[1, 1.25, 1.5].forEach((ratio, i) => {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			const t = t0 + i * 0.28;
+			osc.type = "triangle";
+			osc.frequency.value = base * ratio;
+			gain.gain.setValueAtTime(0, t);
+			gain.gain.linearRampToValueAtTime(0.5, t + 0.02);
+			gain.gain.linearRampToValueAtTime(0, t + 0.24);
+			osc.connect(gain).connect(ctx.destination);
+			osc.start(t);
+			osc.stop(t + 0.26);
+		});
+	}
+
+	// Everything that needs a gesture happens at once, before any waiting, so that a call
+	// from a click handler still counts as part of the click.
+	function play(pitch, how) {
+		const activation = navigator.userActivation ? navigator.userActivation.hasBeenActive : null;
+		let error = null;
+		let before = "none";
+		let resumed = Promise.resolve();
+		try {
+			if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+			before = ctx.state;
+			resumed = ctx.resume();
+			beeps(pitch);
+		} catch (err) {
+			error = String(err);
+		}
+		// resume() may stay pending for ever when the browser says no: don't wait for it.
+		Promise.race([resumed.catch((err) => { error = String(err); }), new Promise((r) => setTimeout(r, 800))]).then(() => {
+			const t = ctx ? ctx.currentTime : 0;
+			setTimeout(() => {
+				const result = { how, pitch, before, after: ctx ? ctx.state : "none", clockRuns: !!ctx && ctx.currentTime > t, activation, error };
+				log(`${how}: ${result.before} → ${result.after}, klockan ${result.clockRuns ? "går" : "står"}`);
+				window.parent.postMessage({ waw: "result", result }, "*");
+			}, 400);
+		});
+	}
+
+	window.addEventListener("message", (e) => {
+		if (e.source !== window.parent || !e.data || typeof e.data.waw !== "string") return;
+		if (e.data.waw === "play") play(e.data.pitch, e.data.how);
+		if (e.data.waw === "show-button") document.getElementById("start").style.display = "inline-block";
+	});
+
+	document.getElementById("start").addEventListener("click", () => play("low", "klick i ramen"));
+	window.parent.postMessage({ waw: "ready" }, "*");
+})();
+</script>
+</body>
+</html>
