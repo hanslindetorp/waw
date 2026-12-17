@@ -116,7 +116,7 @@ const WAVEFORM_COLOR = "#4fa3ff";
 // The name band along the top of a region (as in Logic), and the elements that can be given a colour.
 const BOX_HEAD = 13;
 const COLORABLE_TAGS = new Set(["Layer", "Segment", "Option", "Stinger"]);
-const DROPZONE_HEIGHT = 10;
+const DROPZONE_HEIGHT = 13;
 // Same VU-meter dB range/release-smoothing constants as wa-mixer-view.js's
 // own meters (mirrored, not shared — see _startMeterLoop).
 const VU_MIN_DB = -48;
@@ -705,14 +705,14 @@ template.innerHTML = `
 			position: absolute;
 			left: 0;
 			right: 0;
-			top: 1px;
+			top: 4px;
 			height: 4px;
 			border-radius: 2px;
 			background: var(--loop-color);
 		}
 		.loop-hook {
 			position: absolute;
-			top: 1px;
+			top: 4px;
 			bottom: 0;
 			width: 3px;
 			background: var(--loop-color);
