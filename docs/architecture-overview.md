@@ -850,8 +850,11 @@ Centrala drag:
 
 Utseendet följer Logic: mellangrå spårrubriker och linjal, mörkare spelyta med en linje vid
 varje takt (mörk) och slag (svag), och regioner i spårets färg. Ett spår (`<Layer>`, `<Stinger>`)
-får en slumpmässig färg första gången det visas, en som syskonspåren inte har tills paletten
-(`REGION_PALETTE`, 16 färger, ljusa och mörka) är slut. Spårets nummer visas i färgen längst
+får en slumpmässig färg första gången det visas. Paletten (`REGION_PALETTE`) har 16 dämpade,
+sobra toner, några ljusa och några mörka. Slumpen (`pickColor`) väljer bland färger som skiljer
+sig tydligt från syskonspårens (CIE Lab-avstånd, `colorDistance` ≥ `MIN_COLOR_DISTANCE`); finns
+ingen sådan tas en av de tre som kommer närmast, aldrig en redan använd så länge någon är oanvänd.
+Sparade färger från äldre projekt (den första, starkare paletten) ändras inte. Spårets nummer visas i färgen längst
 till vänster i rubriken. En `<Segment>`/`<Option>` visar spårets färg om den inte fått en egen.
 
 - **Region:** helfärgad box med ett namnband överst (`BOX_HEAD`, 13 px) och vågformen under.

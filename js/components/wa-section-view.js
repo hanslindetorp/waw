@@ -29,7 +29,7 @@ import {
 import { findSrcAttribute, getSchemaSrcAttributeName, resolvePlayableUrl } from "../xml-editor/src-attribute.js";
 import { decodeAudioBuffer, drawWaveform } from "../xml-editor/waveform.js";
 import "./wa-color-picker.js";
-import { REGION_PALETTE, isHexColor, pickColor, regionStyle } from "../utils/colors.js";
+import { FALLBACK_COLOR, REGION_PALETTE, isHexColor, pickColor, regionStyle } from "../utils/colors.js";
 import { WaxmlBridge } from "../waxml-integration/waxml-bridge.js";
 import { playerStore } from "../waxml-integration/player-store.js";
 import { buildRoutingTree } from "../xml-editor/io-routing.js";
@@ -622,25 +622,33 @@ template.innerHTML = `
 			outline: 2px dashed var(--waw-accent, #4fa3ff);
 			outline-offset: -2px;
 		}
+		/* The left column of a gap is sticky and opaque, like a .layer-label, so that what scrolls
+		   past in the gap (the loop area, the playhead) is hidden behind it. Its text and border are
+		   hidden with transparent colours, not opacity, which would make the cover see-through. */
 		.dropzone-filler {
-			border-right: 1px solid var(--waw-border, #2f2f2f);
+			position: sticky;
+			left: 0;
+			z-index: 4;
+			background: #101214;
+			border-right: 1px solid transparent;
 			display: flex;
 			align-items: center;
 			padding: 0 0.5rem;
-			color: var(--waw-muted, #8a8a8a);
 			font-family: var(--waw-mono-font, Menlo, Monaco, "Courier New", monospace);
 			font-size: 0.75rem;
 			font-style: italic;
 			overflow: hidden;
 			white-space: nowrap;
-			opacity: 0;
-			transition: opacity 0.08s ease-out;
+			color: transparent;
+			transition: color 0.08s ease-out, border-color 0.08s ease-out;
 		}
 		.dropzone-filler.preview-layer {
-			opacity: 0.65;
+			color: var(--waw-muted, #8a8a8a);
+			border-right-color: var(--waw-border, #2f2f2f);
 		}
 		.dropzone {
 			position: relative;
+			isolation: isolate;
 			height: ${DROPZONE_HEIGHT}px;
 			transition: height 0.08s ease-out;
 		}
@@ -2065,7 +2073,7 @@ export class WaSectionView extends HTMLElement {
 		const own = this._ownColor(node);
 		if (own) return own;
 		const id = node.attributes?.id;
-		if (!id) return REGION_PALETTE[7]; // nothing to save it under
+		if (!id) return FALLBACK_COLOR; // nothing to save it under
 		const color = pickColor(siblings.map((sibling) => this._ownColor(sibling)));
 		this._colors[id] = color;
 		this._colorsDirty = true;
@@ -2088,7 +2096,7 @@ export class WaSectionView extends HTMLElement {
 		};
 		if (xmlStore.root) walk(xmlStore.root);
 		const found = path.find((n) => this._ownColor(n));
-		return found ? this._ownColor(found) : REGION_PALETTE[7];
+		return found ? this._ownColor(found) : FALLBACK_COLOR;
 	}
 
 	_colorableSelection() {

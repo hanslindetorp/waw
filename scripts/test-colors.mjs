@@ -1,7 +1,7 @@
 // Tests of the colours of the Section preview (js/utils/colors.js).
 //   node scripts/test-colors.mjs
 import assert from "node:assert/strict";
-import { REGION_PALETTE, hexToRgb, isHexColor, isLight, luminance, mix, pickColor, regionStyle, rgbToHex } from "../js/utils/colors.js";
+import { FALLBACK_COLOR, MIN_COLOR_DISTANCE, REGION_PALETTE, colorDistance, hexToRgb, isHexColor, isLight, luminance, mix, pickColor, regionStyle, rgbToHex } from "../js/utils/colors.js";
 
 let failures = 0;
 function test(name, fn) {
@@ -34,11 +34,11 @@ test("black and white are the extremes of luminance", () => {
 });
 
 test("light regions get a black waveform and dark ones a white", () => {
-	assert.equal(regionStyle("#e3c53a").wave, "#000000"); // yellow
-	assert.equal(regionStyle("#b4b4b4").wave, "#000000"); // grey
-	assert.equal(regionStyle("#2f4f7f").wave, "#ffffff"); // navy
-	assert.equal(regionStyle("#4b44c9").wave, "#ffffff"); // indigo
-	assert.equal(regionStyle("#7a5c3b").wave, "#ffffff"); // brown
+	assert.equal(regionStyle("#c9aa66").wave, "#000000"); // ochre
+	assert.equal(regionStyle("#b6b1a6").wave, "#000000"); // stone
+	assert.equal(regionStyle("#3f567a").wave, "#ffffff"); // navy
+	assert.equal(regionStyle("#7e4d6d").wave, "#ffffff"); // plum
+	assert.equal(regionStyle("#8b6b4e").wave, "#ffffff"); // brown
 });
 
 test("the name is as readable as the waveform", () => {
@@ -60,8 +60,8 @@ test("a selected region is lighter than an unselected one", () => {
 });
 
 test("a bad colour falls back instead of throwing", () => {
-	assert.equal(regionStyle("nonsense").fill, REGION_PALETTE[7]);
-	assert.equal(regionStyle(undefined).fill, REGION_PALETTE[7]);
+	assert.equal(regionStyle("nonsense").fill, FALLBACK_COLOR);
+	assert.equal(regionStyle(undefined).fill, FALLBACK_COLOR);
 });
 
 test("mix goes from the first to the second colour", () => {
@@ -70,26 +70,75 @@ test("mix goes from the first to the second colour", () => {
 	assert.equal(mix("#000000", "#ffffff", 0.5), "#808080");
 });
 
-test("a new track gets a colour that its siblings do not have", () => {
-	const used = REGION_PALETTE.slice(0, 15);
-	for (let i = 0; i < 20; i++) assert.equal(pickColor(used), REGION_PALETTE[15]);
+test("the palette is muted: no colour has a strong saturation", () => {
+	for (const hex of REGION_PALETTE) {
+		const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+		const max = Math.max(r, g, b);
+		const min = Math.min(r, g, b);
+		const lightness = (max + min) / 2;
+		const saturation = max === min ? 0 : (max - min) / (1 - Math.abs(2 * lightness - 1));
+		assert.ok(saturation <= 0.5, `${hex} has saturation ${saturation.toFixed(2)}`);
+	}
 });
 
-test("the choice is random among the free colours", () => {
+test("no two palette colours look alike", () => {
+	for (let i = 0; i < REGION_PALETTE.length; i++) {
+		for (let j = i + 1; j < REGION_PALETTE.length; j++) {
+			const d = colorDistance(REGION_PALETTE[i], REGION_PALETTE[j]);
+			assert.ok(d >= 12, `${REGION_PALETTE[i]} and ${REGION_PALETTE[j]} are only ${d.toFixed(1)} apart`);
+		}
+	}
+});
+
+test("the distance is 0 for the same colour and grows with the difference", () => {
+	assert.equal(colorDistance("#5f78b0", "#5f78b0"), 0);
+	assert.ok(colorDistance("#000000", "#ffffff") > 99);
+	assert.ok(colorDistance("#5f78b0", "#6a9bbd") < colorDistance("#5f78b0", "#b5574f"));
+});
+
+test("a new track does not look like its siblings", () => {
+	for (let run = 0; run < 300; run++) {
+		const used = [];
+		for (let n = 0; n < 4; n++) {
+			const color = pickColor(used);
+			used.forEach((u) => assert.ok(colorDistance(color, u) >= MIN_COLOR_DISTANCE, `${color} is too like ${u}`));
+			used.push(color);
+		}
+	}
+});
+
+test("with more tracks than far-apart colours it still gives an unused one, as like as little as possible", () => {
+	for (let run = 0; run < 100; run++) {
+		const used = [];
+		for (let n = 0; n < REGION_PALETTE.length; n++) {
+			const color = pickColor(used);
+			assert.ok(!used.includes(color), `${color} was given twice`);
+			used.push(color);
+		}
+	}
+});
+
+test("the choice is random", () => {
 	assert.equal(pickColor([], () => 0), REGION_PALETTE[0]);
 	assert.equal(pickColor([], () => 0.999999), REGION_PALETTE[REGION_PALETTE.length - 1]);
-	assert.equal(pickColor([REGION_PALETTE[0]], () => 0), REGION_PALETTE[1]);
 	const seen = new Set();
 	for (let i = 0; i < 200; i++) seen.add(pickColor([]));
 	assert.ok(seen.size > 8, `only ${seen.size} different colours in 200 draws`);
+	const second = new Set();
+	for (let i = 0; i < 200; i++) second.add(pickColor([REGION_PALETTE[0]]));
+	assert.ok(second.size > 3, `only ${second.size} different second colours`);
 });
 
 test("with every colour taken it still gives one", () => {
 	assert.ok(REGION_PALETTE.includes(pickColor(REGION_PALETTE)));
 });
 
-test("upper case in a saved colour is still recognised as taken", () => {
-	assert.notEqual(pickColor([REGION_PALETTE[0].toUpperCase()], () => 0), REGION_PALETTE[0]);
+test("upper case in a saved colour counts as the same colour", () => {
+	for (let i = 0; i < 50; i++) assert.notEqual(pickColor([REGION_PALETTE[0].toUpperCase()]), REGION_PALETTE[0]);
+});
+
+test("a colour outside the palette (from an older project) is kept apart from too", () => {
+	for (let i = 0; i < 50; i++) assert.ok(colorDistance(pickColor(["#e3c53a"]), "#e3c53a") >= MIN_COLOR_DISTANCE);
 });
 
 if (failures) {
