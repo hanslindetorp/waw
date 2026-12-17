@@ -846,6 +846,40 @@ Centrala drag:
   aldrig av en vanlig enkelklickning eller ett filsläpp, som inte får rycka
   undan trädets egen scroll-/fäll-state under användaren.
 
+### Färger i Section Preview (nytt, 2026-12-17)
+
+Utseendet följer Logic: mellangrå spårrubriker och linjal, mörkare spelyta med en linje vid
+varje takt (mörk) och slag (svag), och regioner i spårets färg. Ett spår (`<Layer>`, `<Stinger>`)
+får en slumpmässig färg första gången det visas, en som syskonspåren inte har tills paletten
+(`REGION_PALETTE`, 16 färger, ljusa och mörka) är slut. Spårets nummer visas i färgen längst
+till vänster i rubriken. En `<Segment>`/`<Option>` visar spårets färg om den inte fått en egen.
+
+- **Region:** helfärgad box med ett namnband överst (`BOX_HEAD`, 13 px) och vågformen under.
+  Vågformen och namnet är svarta på en ljus region och vita på en mörk (`isLight`, den nivå där
+  svart har mer kontrast än vitt). Markerad region blir ljusare, och vågformen väljs för den
+  ljusare färgen. Allt detta räknas ut i `js/utils/colors.js` (`regionStyle`), utan DOM, och
+  provas av `node scripts/test-colors.mjs`. Rutorna får sina färger som CSS-variabler
+  (`--box-fill`, `--box-head`, `--box-border`, `--box-fg`).
+- **Färgväljaren** ligger i verktygsraden till vänster om rutnät och zoom (`<wa-color-picker>`
+  med `palette` satt till `REGION_PALETTE`; ny egenskap och `disabled`). Den är släckt tills
+  något färgbart är markerat och sätter färgen på allt markerat (Layer, Segment, Option,
+  Stinger). Ett spårs färg ändrar det som ärver den; ett segment som fått en egen färg behåller den.
+- **Loopområdet** (2026-12-17, ersätter repristecknet): i mellanrummet ovanför varje Layer ligger
+  en tjock linje i Layerns färg med en liten hake i vardera änden (`_buildLoopArea`, byggd av
+  `_buildDropZone`; gapet över Layer *i* hör till zon *i*). Området börjar alltid på takt 1 och
+  högerhaken dras (snäpper mot rutnätet, minst en rutnätsenhet) och skriver Layerns egna `loopEnd`.
+  Ett klick stänger av loopen: `loopEnd="off"` skrivs i XML, området blir nästan genomskinligt och
+  slutläget sparas i `workstation-state.json` under `"sectionLoops"` (`{ layerId: "3.1.00" }`,
+  `getLoopMemory()`/`applyLoopMemory()`, händelsen `loops-change`). Ett nytt klick sätter tillbaka
+  det sparade slutet. Saknas ett sparat slut (loopen var `off` i XML från början, eller Layern har
+  ingen loop) visas och används, i den ordningen: Sectionens/Compositionens `loopEnd`, annars
+  Layerns innehåll avrundat uppåt till hel takt. Ett drag aktiverar också loopen. Posterna
+  gäller bara avstängda loopar och rensas vid aktivering; raderade Layers rensas inte.
+- **Sparas** i `workstation-state.json` under `"sectionColors"`: `{ "<elementets id>": "#rrggbb" }`
+  (`getColors()`/`applyColors()`, händelsen `colors-change`). Nyckeln är elementets `id`-attribut,
+  det som överlever sparande och inläsning; byter man `id` förlorar elementet sin färg. Posterna
+  för borttagna element rensas inte. Ett nytt eller öppnat projekt (`project-reset`) börjar utan färger.
+
 ## Composition Preview — vy för spelsekvensen av Sections (nytt, 2026-09-05→21)
 
 `js/components/wa-composition-view.js` (~1770 rader) är en syster-vy till

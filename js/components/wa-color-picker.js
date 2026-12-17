@@ -7,7 +7,8 @@
 //
 // Fires a bubbling, composed "change" event ({ detail: { value } }) when the
 // user picks a color; `value` (property or attribute) is the current color as
-// "#rrggbb".
+// "#rrggbb". `palette` (property, an array of "#rrggbb") replaces the ready-made
+// colors; the `disabled` attribute dims the swatch and stops it from opening.
 
 export const COLOR_PALETTE = [
 	"#ff5d73",
@@ -42,6 +43,11 @@ template.innerHTML = `
 		}
 		.swatch:hover {
 			border-color: #fff;
+		}
+		:host([disabled]) .swatch {
+			opacity: 0.35;
+			cursor: default;
+			border-color: rgba(255, 255, 255, 0.3);
 		}
 		.popover {
 			position: fixed;
@@ -94,7 +100,7 @@ template.innerHTML = `
 
 class WaColorPicker extends HTMLElement {
 	static get observedAttributes() {
-		return ["value"];
+		return ["value", "disabled"];
 	}
 
 	constructor() {
@@ -104,6 +110,7 @@ class WaColorPicker extends HTMLElement {
 		this._swatch = this.shadowRoot.querySelector(".swatch");
 		this._popover = this.shadowRoot.querySelector(".popover");
 		this._value = "#4fa3ff";
+		this._palette = COLOR_PALETTE;
 		this._onDocumentPointerDown = (e) => {
 			if (!e.composedPath().includes(this)) this._close();
 		};
@@ -112,9 +119,25 @@ class WaColorPicker extends HTMLElement {
 		};
 	}
 
+	// The ready-made colors: an array of "#rrggbb".
+	get palette() {
+		return this._palette;
+	}
+
+	set palette(colors) {
+		if (Array.isArray(colors) && colors.length) this._palette = colors;
+	}
+
 	connectedCallback() {
+		// A palette set before this element was upgraded sits on the element itself: move it to the accessor.
+		if (Object.prototype.hasOwnProperty.call(this, "palette")) {
+			const early = this.palette;
+			delete this.palette;
+			this.palette = early;
+		}
 		this._swatch.addEventListener("click", (e) => {
 			e.stopPropagation();
+			if (this.hasAttribute("disabled")) return;
 			this._popover.hidden ? this._open() : this._close();
 		});
 		// A click on the swatch is the picker's own business — it must not also
@@ -132,6 +155,7 @@ class WaColorPicker extends HTMLElement {
 			this._value = value;
 			this._render();
 		}
+		if (name === "disabled" && value !== null) this._close();
 	}
 
 	get value() {
@@ -150,7 +174,8 @@ class WaColorPicker extends HTMLElement {
 
 	_open() {
 		this._popover.innerHTML = "";
-		COLOR_PALETTE.forEach((color) => {
+		this._popover.style.gridTemplateColumns = `repeat(${this._palette.length > 12 ? 8 : 6}, 20px)`;
+		this._palette.forEach((color) => {
 			const b = document.createElement("button");
 			b.type = "button";
 			b.className = "choice" + (color.toLowerCase() === this._value.toLowerCase() ? " current" : "");

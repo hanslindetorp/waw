@@ -50,6 +50,10 @@ export function registerLayoutExtras(refs) {
 	layoutExtras.xmlEditor?.addEventListener("split-change", scheduleSave);
 	layoutExtras.sectionView?.addEventListener("split-change", scheduleSave);
 	layoutExtras.sectionView?.addEventListener("label-width-change", scheduleSave);
+	// The colours of the Section preview's tracks and regions (wa-section-view.js) — an interface
+	// choice kept next to the project, never a WAXML attribute.
+	layoutExtras.sectionView?.addEventListener("colors-change", scheduleSave);
+	layoutExtras.sectionView?.addEventListener("loops-change", scheduleSave);
 	// wa-webcam-input.js's own model toggles/camera choice/saved-entry Var
 	// mappings — never WAXML document content (per Hans, 2026-09-22: INPUT
 	// stays outside the WAXML spec), just Workstation's own editor state,
@@ -90,6 +94,10 @@ function captureState() {
 	}
 	const sectionLabelWidth = layoutExtras.sectionView?.getLabelWidth();
 	if (typeof sectionLabelWidth === "number") state.sectionLabelWidth = sectionLabelWidth;
+	const sectionColors = layoutExtras.sectionView?.getColors();
+	if (sectionColors && Object.keys(sectionColors).length) state.sectionColors = sectionColors;
+	const sectionLoops = layoutExtras.sectionView?.getLoopMemory();
+	if (sectionLoops && Object.keys(sectionLoops).length) state.sectionLoops = sectionLoops;
 	const webcamState = layoutExtras.webcamInput?.getState();
 	if (webcamState) state.webcamInput = webcamState;
 	const chainViewState = layoutExtras.chainView?.getState();
@@ -137,6 +145,12 @@ function applyState(state) {
 	}
 	if (typeof state.sectionLabelWidth === "number") {
 		layoutExtras.sectionView?.setLabelWidth(state.sectionLabelWidth);
+	}
+	if (state.sectionLoops) {
+		layoutExtras.sectionView?.applyLoopMemory(state.sectionLoops);
+	}
+	if (state.sectionColors) {
+		layoutExtras.sectionView?.applyColors(state.sectionColors);
 	}
 	if (state.webcamInput) {
 		layoutExtras.webcamInput?.applyState(state.webcamInput);

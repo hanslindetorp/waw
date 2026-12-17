@@ -28,6 +28,8 @@ import {
 } from "../xml-editor/section-model.js";
 import { findSrcAttribute, getSchemaSrcAttributeName, resolvePlayableUrl } from "../xml-editor/src-attribute.js";
 import { decodeAudioBuffer, drawWaveform } from "../xml-editor/waveform.js";
+import "./wa-color-picker.js";
+import { REGION_PALETTE, isHexColor, pickColor, regionStyle } from "../utils/colors.js";
 import { WaxmlBridge } from "../waxml-integration/waxml-bridge.js";
 import { playerStore } from "../waxml-integration/player-store.js";
 import { buildRoutingTree } from "../xml-editor/io-routing.js";
@@ -111,6 +113,9 @@ const MAX_LABEL_WIDTH = 800;
 const RULER_HEIGHT = 32;
 const FALLBACK_BOX_BARS = 1;
 const WAVEFORM_COLOR = "#4fa3ff";
+// The name band along the top of a region (as in Logic), and the elements that can be given a colour.
+const BOX_HEAD = 13;
+const COLORABLE_TAGS = new Set(["Layer", "Segment", "Option", "Stinger"]);
 const DROPZONE_HEIGHT = 10;
 // Same VU-meter dB range/release-smoothing constants as wa-mixer-view.js's
 // own meters (mirrored, not shared — see _startMeterLoop).
@@ -312,10 +317,15 @@ template.innerHTML = `
 			width: max-content;
 			min-width: 100%;
 		}
+		/* A Logic-like scheme: mid-grey track headers and ruler, a darker arrange area with a line at
+		   every bar and beat, and regions in the colour of their track (see colors.js). */
 		.corner,
-		.ruler,
+		.ruler {
+			background: #353538;
+		}
 		.layer-label {
-			background: var(--waw-panel-bg, #1a1a1a);
+			background: linear-gradient(#444447, #3a3a3d);
+			color: #e6e6e6;
 		}
 		.corner {
 			position: sticky;
@@ -368,8 +378,8 @@ template.innerHTML = `
 			align-items: center;
 			gap: 0.3rem;
 			padding: 0 0.5rem;
-			border-bottom: 1px solid var(--waw-border, #2f2f2f);
-			border-right: 1px solid var(--waw-border, #2f2f2f);
+			border-bottom: 1px solid #19191b;
+			border-right: 1px solid #19191b;
 			font-family: var(--waw-mono-font, Menlo, Monaco, "Courier New", monospace);
 			overflow: hidden;
 			cursor: pointer;
@@ -384,7 +394,20 @@ template.innerHTML = `
 		   18% blue as before, since a plain rgba() here can't stay opaque.
 		   Per Hans (2026-09-08) bug report. */
 		.layer-label.selected {
-			background: #243343;
+			background: linear-gradient(#5a5a60, #4e4e54);
+		}
+		/* The track's number in its colour (Logic's coloured number block), flush to the left edge. */
+		.track-no {
+			flex: 0 0 auto;
+			align-self: stretch;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			min-width: 22px;
+			margin: 0 0.15rem 0 -0.5rem;
+			font: 600 0.68rem/1 system-ui, sans-serif;
+			background: var(--track-color, #3b78e7);
+			color: var(--track-fg, #fff);
 		}
 		.layer-label-text {
 			/* flex:0 0 72px (a fixed basis, no grow/shrink) instead of the
@@ -571,7 +594,7 @@ template.innerHTML = `
 			padding: 0 0.4rem;
 		}
 		.layer-lane {
-			/* Contains this lane's own stacking order (loop-marker z-index:5,
+			/* Contains this lane's own stacking order (z-index:5,
 			   stinger-anchor z-index:6, stinger-pointer z-index:7, ...) so
 			   none of it can out-rank .layer-label's z-index:4 in the outer
 			   context — without this, those higher z-index values compared
@@ -584,14 +607,15 @@ template.innerHTML = `
 			isolation: isolate;
 			position: relative;
 			width: 100%;
-			border-bottom: 1px solid var(--waw-border, #2f2f2f);
-			background: repeating-linear-gradient(
-				90deg,
-				rgba(255, 255, 255, 0.02) 0,
-				rgba(255, 255, 255, 0.02) 1px,
-				transparent 1px,
-				transparent 100%
-			);
+			border-bottom: 1px solid #19191b;
+			/* A line at every bar (dark) and beat (faint); the sizes and the origin are set per lane
+			   (see _decorateLane). */
+			background-color: #2b2b2e;
+			background-image:
+				linear-gradient(90deg, rgba(0, 0, 0, 0.4) 1px, transparent 1px),
+				linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+			background-size: var(--bar-px, 100%) 100%, var(--beat-px, 100%) 100%;
+			background-position: var(--bar-x, 0) 0, var(--bar-x, 0) 0;
 			overflow: hidden;
 		}
 		.layer-lane.drop-active {
@@ -662,60 +686,54 @@ template.innerHTML = `
 		.loop-repeat {
 			opacity: 0.4;
 		}
-		/* A musical repeat sign (𝄇: dots, thin bar, thick bar, left to right)
-		   rather than an arbitrary single line — per Hans (2026-09-02/03) —
-		   white, not the accent blue, so it reads as a distinct kind of
-		   marker from the Stinger anchor/selection/etc. colors used
-		   everywhere else here. The box's own right edge is the thick bar's
-		   right edge (width 15px, margin-left the same amount) — that's the
-		   edge that has to land exactly on loopEnd's own px (see
-		   marker.style.left in _buildLoopMarker), not the box's center: a
-		   repeat sign's bars mark *where* the loop wraps, so the thick bar
-		   (the actual boundary) has to be the one snapped there, with the
-		   thin bar and dots trailing off to its left. */
-		.loop-marker {
+		/* A Layer's loop area sits in the gap above the Layer: a thick line in the Layer's colour with a
+		   small hook at each end. It always starts at bar 1; the end hook is dragged. A click switches
+		   the loop off (very faint, and loopEnd="off" in the XML) and on again. */
+		.loop-area {
 			position: absolute;
 			top: 0;
-			width: 15px;
-			margin-left: -15px;
+			height: 100%;
 			z-index: 5;
-			cursor: ew-resize;
+			cursor: pointer;
 			touch-action: none;
+			transition: opacity 0.12s ease-out;
 		}
-		.loop-marker-bar {
-			position: absolute;
-			top: 0;
-			bottom: 0;
-			background: #fff;
+		.loop-area.inactive {
+			opacity: 0.25;
 		}
-		.loop-marker-bar.thin {
-			left: 8px;
-			width: 1px;
-		}
-		.loop-marker-bar.thick {
-			left: 12px;
-			width: 3px;
-		}
-		/* Sized clearly bigger than the thick bar (diameter 5px vs. 3px) —
-		   per Hans, dots that are barely bigger than the bars read as
-		   another bar rather than a repeat sign's dots. .dot-top/.dot-bottom
-		   (not :first-child/:last-child, which would've matched one of the
-		   bars above instead of the second dot — the actual bug behind
-		   "dots haven't changed") position the pair centered as a whole on
-		   the marker's own vertical center. */
-		.loop-marker-dot {
+		.loop-line {
 			position: absolute;
 			left: 0;
-			width: 5px;
-			height: 5px;
-			border-radius: 50%;
-			background: #fff;
+			right: 0;
+			top: 1px;
+			height: 4px;
+			border-radius: 2px;
+			background: var(--loop-color);
 		}
-		.loop-marker-dot.dot-top {
-			top: calc(50% - 8.75px);
+		.loop-hook {
+			position: absolute;
+			top: 1px;
+			bottom: 0;
+			width: 3px;
+			background: var(--loop-color);
 		}
-		.loop-marker-dot.dot-bottom {
-			top: calc(50% + 3.75px);
+		.loop-hook.start {
+			left: 0;
+			border-radius: 2px 0 0 2px;
+		}
+		.loop-hook.end {
+			right: 0;
+			border-radius: 0 2px 2px 0;
+			cursor: ew-resize;
+		}
+		/* A hit area wider than the hook itself */
+		.loop-hook.end::before {
+			content: "";
+			position: absolute;
+			top: -1px;
+			bottom: -1px;
+			left: -7px;
+			right: -5px;
 		}
 		.stinger-anchor {
 			position: absolute;
@@ -835,11 +853,16 @@ template.innerHTML = `
 		.stinger-grid .nested-option {
 			cursor: ew-resize;
 		}
+		/* A region: solid in its track's colour with a band for the name on top and the waveform
+		   below it, black on a light region and white on a dark one. The colours come from
+		   regionStyle() as --box-fill, --box-head, --box-border and --box-fg. */
 		.timed-box {
 			position: absolute;
-			border-radius: 4px;
-			border: 1px solid var(--waw-accent, #4fa3ff);
-			background: rgba(79, 163, 255, 0.12);
+			border-radius: 3px;
+			border: 1px solid var(--box-border, rgba(0, 0, 0, 0.5));
+			background: var(--box-fill, #3b78e7);
+			color: var(--box-fg, #fff);
+			--head-h: ${BOX_HEAD}px;
 			/* No overflow:hidden — a Segment/Option whose real decoded audio
 			   runs past its own (possibly bar-quantized) length is meant to
 			   show that as a visible tail past its own box, not get it clipped
@@ -847,12 +870,18 @@ template.innerHTML = `
 			   container, so nothing unwanted spills as a side effect. */
 			cursor: pointer;
 		}
-		.timed-box.option-box {
-			border-color: var(--waw-teal, #45b58c);
-			background: rgba(69, 181, 140, 0.14);
+		.timed-box .box-head {
+			position: absolute;
+			left: 0;
+			right: 0;
+			top: 0;
+			height: var(--head-h);
+			background: var(--box-head, rgba(255, 255, 255, 0.18));
+			border-radius: 2px 2px 0 0;
+			pointer-events: none;
 		}
 		.timed-box.selected {
-			outline: 2px solid var(--waw-fg, #e8e8e8);
+			outline: 1px solid #fff;
 			outline-offset: -1px;
 		}
 		.timed-box.drop-active {
@@ -872,19 +901,24 @@ template.innerHTML = `
 			touch-action: none;
 			z-index: 2;
 		}
-		.timed-box canvas {
+		.timed-box > canvas {
 			position: absolute;
-			inset: 0;
+			left: 0;
+			right: 0;
+			top: var(--head-h);
+			bottom: 0;
 			width: 100%;
-			height: 100%;
+			height: calc(100% - var(--head-h));
 		}
 		.timed-box .box-label {
 			position: absolute;
-			top: 1px;
+			top: 0;
 			left: 4px;
 			font-size: 0.62rem;
-			color: var(--waw-fg, #e8e8e8);
-			opacity: 0.8;
+			font-weight: 600;
+			line-height: ${BOX_HEAD}px;
+			color: var(--box-fg, #fff);
+			opacity: 1;
 			pointer-events: none;
 			white-space: nowrap;
 			z-index: 1;
@@ -899,7 +933,9 @@ template.innerHTML = `
 		.nested-option .box-label {
 			top: auto;
 			bottom: 2px;
-			color: #45b58c;
+			line-height: 1.2;
+			font-weight: 400;
+			color: var(--box-fg, #fff);
 		}
 		/* Same spot as .box-label, swapped in on double-click (see
 		   _startAttributeEdit) — a real input, so (unlike .box-label) it needs
@@ -953,10 +989,14 @@ template.innerHTML = `
 		}
 		.nested-option {
 			position: absolute;
-			border-top: 1px solid rgba(69, 181, 140, 0.6);
-			border-left: 1px solid rgba(69, 181, 140, 0.6);
+			border-top: 1px solid rgba(0, 0, 0, 0.35);
+			border-left: 1px solid rgba(0, 0, 0, 0.35);
 			overflow: hidden;
 			pointer-events: none;
+		}
+		.color-picker {
+			margin-right: 0.35rem;
+			align-self: center;
 		}
 		.nested-option:first-child {
 			border-top: none;
@@ -995,6 +1035,7 @@ template.innerHTML = `
 		<span class="tp-position">1.1.00</span>
 		<span class="tp-info"></span>
 		<div class="zoom-controls">
+			<wa-color-picker class="color-picker" disabled title="Colour of the selected Layer, Segment, Option or Stinger (select one to use it)"></wa-color-picker>
 			<select class="grid-select" title="Grid resolution"></select>
 			<span>H</span>
 			<button class="zoom-btn" data-zoom="h-out">−</button>
@@ -1055,6 +1096,16 @@ export class WaSectionView extends HTMLElement {
 		this._positionEl = this.shadowRoot.querySelector(".tp-position");
 		this._infoEl = this.shadowRoot.querySelector(".tp-info");
 		this._labelResizeHandle = this.shadowRoot.querySelector(".label-resize-handle");
+		this._colorPicker = this.shadowRoot.querySelector(".color-picker");
+		this._colorPicker.palette = REGION_PALETTE;
+		// Colours by the element's `id` attribute (an id is what survives a save and a reload): a track's
+		// (<Layer>, <Stinger>) own colour, given at random the first time it is shown, and the colour of
+		// a <Segment>/<Option> that was given one of its own. Saved in workstation-state.json.
+		this._colors = {};
+		this._colorsDirty = false;
+		this._colorRenderPending = false;
+		// A Layer's loop end while its loop is switched off (saved: "sectionLoops")
+		this._loopMemory = {};
 
 		this._pxPerSecond = DEFAULT_PX_PER_SEC;
 		this._rowHeight = DEFAULT_ROW_HEIGHT;
@@ -1177,6 +1228,15 @@ export class WaSectionView extends HTMLElement {
 			if (node) this._renderSection(node);
 		});
 
+		this._colorPicker.addEventListener("change", (e) => {
+			e.stopPropagation();
+			this._onColorPicked(e.detail.value);
+		});
+		// A new or another project starts without the colours of the one before.
+		xmlStore.addEventListener("project-reset", () => {
+			this._colors = {};
+			this._loopMemory = {};
+		});
 		xmlStore.addEventListener("change", () => this._onStoreChange());
 		document.addEventListener("keydown", this._onKeyDown);
 		playerStore.addEventListener("change", this._onPlayerStoreChange);
@@ -1968,6 +2028,116 @@ export class WaSectionView extends HTMLElement {
 		this.shadowRoot.querySelectorAll("[data-node-id]").forEach((el) => {
 			el.classList.toggle("selected", this._selectedIds.has(el.dataset.nodeId));
 		});
+		this._syncColorPicker();
+	}
+
+	// --- colours ---
+
+	// What is saved (workstation-state.json, "sectionColors") and read back.
+	getColors() {
+		return { ...this._colors };
+	}
+
+	applyColors(colors) {
+		this._colors = {};
+		if (colors && typeof colors === "object") {
+			Object.entries(colors).forEach(([id, value]) => {
+				if (typeof id === "string" && isHexColor(value)) this._colors[id] = value;
+			});
+		}
+		const node = this._getActiveSectionNode();
+		if (node) this._renderSection(node);
+	}
+
+	_announceColors() {
+		this.dispatchEvent(new CustomEvent("colors-change", { bubbles: true, composed: true }));
+	}
+
+	// The colour this element got for itself, if any.
+	_ownColor(node) {
+		const value = node?.attributes?.id ? this._colors[node.attributes.id] : null;
+		return isHexColor(value) ? value : null;
+	}
+
+	// A track's (<Layer>'s or <Stinger>'s) colour: the one it has, otherwise a random one that none of
+	// the other tracks in the same list has (kept, so it stays the same from now on).
+	_trackColor(node, siblings) {
+		const own = this._ownColor(node);
+		if (own) return own;
+		const id = node.attributes?.id;
+		if (!id) return REGION_PALETTE[7]; // nothing to save it under
+		const color = pickColor(siblings.map((sibling) => this._ownColor(sibling)));
+		this._colors[id] = color;
+		this._colorsDirty = true;
+		return color;
+	}
+
+	// The colour that `nodeId` shows: its own, else its parent's, up to the track.
+	_resolvedColor(nodeId) {
+		const path = [];
+		const walk = (n) => {
+			if (n.id === nodeId) {
+				path.push(n);
+				return true;
+			}
+			if (n.children.some((c) => walk(c))) {
+				path.push(n);
+				return true;
+			}
+			return false;
+		};
+		if (xmlStore.root) walk(xmlStore.root);
+		const found = path.find((n) => this._ownColor(n));
+		return found ? this._ownColor(found) : REGION_PALETTE[7];
+	}
+
+	_colorableSelection() {
+		return [...this._selectedIds].map((id) => ops.findNodeById(xmlStore.root, id)).filter((n) => n && COLORABLE_TAGS.has(n.tagName) && n.attributes.id);
+	}
+
+	_syncColorPicker() {
+		const nodes = this._colorableSelection();
+		this._colorPicker.toggleAttribute("disabled", nodes.length === 0);
+		if (nodes.length) this._colorPicker.value = this._resolvedColor(nodes[0].id);
+	}
+
+	// The picker sets the colour of everything selected here. A track's colour is the one its
+	// Segments and Options show, unless one of them was given a colour of its own.
+	_onColorPicked(value) {
+		if (!isHexColor(value)) return;
+		const nodes = this._colorableSelection();
+		if (!nodes.length) return;
+		nodes.forEach((node) => {
+			this._colors[node.attributes.id] = value;
+		});
+		this._colorsDirty = true;
+		// Dragging in the browser's own colour input fires continuously: one redraw per frame.
+		if (this._colorRenderPending) return;
+		this._colorRenderPending = true;
+		requestAnimationFrame(() => {
+			this._colorRenderPending = false;
+			const node = this._getActiveSectionNode();
+			if (node) this._renderSection(node);
+		});
+	}
+
+	// A line at every bar and beat in a lane (see .layer-lane).
+	_decorateLane(lane, info) {
+		const barPx = Math.max(4, info.barDuration * this._pxPerSecond);
+		const beatPx = info.beatDuration * this._pxPerSecond;
+		lane.style.setProperty("--bar-px", `${barPx}px`);
+		lane.style.setProperty("--beat-px", `${beatPx > 14 ? beatPx : barPx}px`);
+		lane.style.setProperty("--bar-x", `${this._timeToPx(0, info)}px`);
+	}
+
+	// The CSS variables of a box (see .timed-box) from its colour.
+	_applyBoxColors(el, color, selected) {
+		const c = regionStyle(color, selected);
+		el.style.setProperty("--box-fill", c.fill);
+		el.style.setProperty("--box-head", c.head);
+		el.style.setProperty("--box-border", c.border);
+		el.style.setProperty("--box-fg", c.fg);
+		return c;
 	}
 
 	_onKeyDown(e) {
@@ -2040,14 +2210,14 @@ export class WaSectionView extends HTMLElement {
 
 		const firstFiller = this._buildDropZoneFiller();
 		this._grid.appendChild(firstFiller);
-		this._grid.appendChild(this._buildDropZone(node, layers, 0, info, totalWidth, firstFiller));
+		this._grid.appendChild(this._buildDropZone(node, layers, 0, info, totalWidth, firstFiller, compositionNode));
 
 		layers.forEach((layer, idx) => {
 			this._grid.appendChild(this._buildLayerLabel(layer, rowsPerLayer[idx], layers));
-			this._grid.appendChild(this._buildLayerLane(layer, node, compositionNode, info, totalWidth, totalDuration, token, rowsPerLayer[idx]));
+			this._grid.appendChild(this._buildLayerLane(layer, node, compositionNode, info, totalWidth, totalDuration, token, rowsPerLayer[idx], layers));
 			const filler = this._buildDropZoneFiller();
 			this._grid.appendChild(filler);
-			this._grid.appendChild(this._buildDropZone(node, layers, idx + 1, info, totalWidth, filler));
+			this._grid.appendChild(this._buildDropZone(node, layers, idx + 1, info, totalWidth, filler, compositionNode));
 		});
 
 		const totalRowsHeight = rowsPerLayer.reduce((sum, n) => sum + n * this._rowHeight, 0);
@@ -2081,6 +2251,10 @@ export class WaSectionView extends HTMLElement {
 		// playing/loaded doesn't.
 		if (playerStore.isDocumentLoaded) this._connectMeters(node);
 		this._attachMeterElements();
+		if (this._colorsDirty) {
+			this._colorsDirty = false;
+			queueMicrotask(() => this._announceColors());
+		}
 	}
 
 	// The Stinger area below the Layers: same bar/beat ruler (so the two
@@ -2108,7 +2282,7 @@ export class WaSectionView extends HTMLElement {
 
 		stingers.forEach((stinger) => {
 			this._stingerGrid.appendChild(this._buildStingerLabel(stinger, stingers));
-			this._stingerGrid.appendChild(this._buildStingerLane(stinger, info, totalWidth, token));
+			this._stingerGrid.appendChild(this._buildStingerLane(stinger, info, totalWidth, token, stingers));
 		});
 
 		const isOnlyRow = stingers.length === 0;
@@ -2350,9 +2524,11 @@ export class WaSectionView extends HTMLElement {
 	// Grabbing the content elsewhere instead shifts it relative to the
 	// (unmoved) anchor, rewriting `pos` (upbeat stays fixed) — pos=0 sits
 	// exactly at the anchor, negative before it, positive after, per Hans.
-	_buildStingerLane(stinger, info, totalWidth, token) {
+	_buildStingerLane(stinger, info, totalWidth, token, allStingers) {
 		const lane = document.createElement("div");
 		lane.className = "layer-lane";
+		this._decorateLane(lane, info);
+		const stingerColor = this._trackColor(stinger, allStingers);
 		lane.style.height = `${this._rowHeight}px`;
 		lane.style.minWidth = `${totalWidth}px`;
 
@@ -2394,11 +2570,12 @@ export class WaSectionView extends HTMLElement {
 						const rightPx = contentOffsetPx + widthPx;
 						if (playBtn) playBtn.style.left = `${contentOffsetPx + widthPx / 2}px`;
 						if (resizeHandle) resizeHandle.style.left = `${rightPx - 8}px`;
-					}
+					},
+					regionStyle(stingerColor, this._selectedIds.has(stinger.id))
 				);
 			}
 		} else {
-			content = this._renderTimedBox(stinger, info, token, "Stinger", basePos, { top: 2, height: this._rowHeight - 4 }, true);
+			content = this._renderTimedBox(stinger, info, token, "Stinger", basePos, { top: 2, height: this._rowHeight - 4 }, true, false, stingerColor);
 			lane.appendChild(content);
 		}
 
@@ -2511,7 +2688,8 @@ export class WaSectionView extends HTMLElement {
 		optionsAnchor.title = "Each Option's own pos is relative to this point";
 		box.appendChild(optionsAnchor);
 
-		const optionRowHeight = (this._rowHeight - 4) / options.length;
+		// Below the name band.
+		const optionRowHeight = (this._rowHeight - 4 - BOX_HEAD) / options.length;
 		options.forEach((option, idx) => {
 			const optionOffset = readOptionDelayOffset(option, info);
 			const nested = this._renderNestedOption(
@@ -2520,8 +2698,10 @@ export class WaSectionView extends HTMLElement {
 				info,
 				token,
 				optionOffset,
-				{ top: idx * optionRowHeight, height: optionRowHeight },
-				true
+				{ top: BOX_HEAD + idx * optionRowHeight, height: optionRowHeight },
+				true,
+				false,
+				this._ownColor(stinger) || stingerColor
 			);
 			if (nested) {
 				this._wireStingerContentDrag(nested, option, info, basePos, basePos + optionOffset);
@@ -2994,6 +3174,13 @@ export class WaSectionView extends HTMLElement {
 		label.className = "layer-label";
 		label.dataset.nodeId = layer.id;
 		label.style.height = `${this._rowHeight * rowsNeeded}px`;
+		const no = document.createElement("span");
+		no.className = "track-no";
+		no.textContent = String(siblings.indexOf(layer) + 1);
+		const noColor = regionStyle(this._trackColor(layer, siblings));
+		no.style.setProperty("--track-color", noColor.fill);
+		no.style.setProperty("--track-fg", noColor.fg);
+		label.appendChild(no);
 		const text = document.createElement("span");
 		text.className = "layer-label-text";
 		text.textContent = this._displayLabel(layer, "Layer");
@@ -3034,6 +3221,13 @@ export class WaSectionView extends HTMLElement {
 		label.className = "layer-label";
 		label.dataset.nodeId = stinger.id;
 		label.style.height = `${this._rowHeight}px`;
+		const no = document.createElement("span");
+		no.className = "track-no";
+		no.textContent = String(siblings.indexOf(stinger) + 1);
+		const noColor = regionStyle(this._trackColor(stinger, siblings));
+		no.style.setProperty("--track-color", noColor.fill);
+		no.style.setProperty("--track-fg", noColor.fg);
+		label.appendChild(no);
 		const text = document.createElement("span");
 		text.className = "layer-label-text";
 		text.textContent = this._displayLabel(stinger, "Stinger");
@@ -3459,9 +3653,11 @@ export class WaSectionView extends HTMLElement {
 	// content already extends past loopEnd: that content isn't itself a
 	// loop repeat, it's just unreachable during looped playback, which is a
 	// different thing worth seeing plainly rather than implying it repeats.
-	_buildLayerLane(layer, sectionNode, compositionNode, info, totalWidth, totalDuration, token, rowsNeeded) {
+	_buildLayerLane(layer, sectionNode, compositionNode, info, totalWidth, totalDuration, token, rowsNeeded, allLayers) {
 		const lane = document.createElement("div");
 		lane.className = "layer-lane";
+		this._decorateLane(lane, info);
+		const layerColor = this._trackColor(layer, allLayers);
 		lane.style.height = `${this._rowHeight * rowsNeeded}px`;
 		lane.style.minWidth = `${totalWidth}px`;
 
@@ -3474,14 +3670,14 @@ export class WaSectionView extends HTMLElement {
 			if (segments.length === 0 && directOptions.length === 0) {
 				const srcAttr = findSrcAttribute(xmlStore.schema, layer);
 				if (srcAttr) {
-					this._renderWaveformOnly(lane, srcAttr.value, laneHeight, totalWidth, token, info, offsetSeconds, allowGrow, isRepeat);
+					this._renderWaveformOnly(lane, srcAttr.value, laneHeight, totalWidth, token, info, offsetSeconds, allowGrow, isRepeat, null, null, regionStyle(layerColor, this._selectedIds.has(layer.id)));
 				}
 				return;
 			}
-			segments.forEach((segment) => this._renderSegmentBox(segment, lane, info, token, offsetSeconds, laneHeight, isRepeat));
+			segments.forEach((segment) => this._renderSegmentBox(segment, lane, info, token, offsetSeconds, laneHeight, isRepeat, layerColor));
 			directOptions.forEach((option) =>
 				lane.appendChild(
-					this._renderTimedBox(option, info, token, "Option", offsetSeconds, { top: 2, height: laneHeight - 4 }, false, isRepeat)
+					this._renderTimedBox(option, info, token, "Option", offsetSeconds, { top: 2, height: laneHeight - 4 }, false, isRepeat, this._ownColor(option) || layerColor)
 				)
 			);
 		};
@@ -3493,8 +3689,6 @@ export class WaSectionView extends HTMLElement {
 			for (let i = 0; i < repeatCount; i++) {
 				renderContentAt(i * loopEnd, false, i > 0);
 			}
-
-			lane.appendChild(this._buildLoopMarker(layer, loopEnd, info, laneHeight, lane));
 		}
 
 		const ghost = document.createElement("div");
@@ -3526,66 +3720,138 @@ export class WaSectionView extends HTMLElement {
 		return lane;
 	}
 
-	// The repeat-sign marker at a looping Layer's loop boundary — draggable
-	// horizontally (pointer capture, not HTML5 DnD: this is a plain "drag
-	// along one axis to change one number" interaction, not a drop onto
-	// anything) to change that Layer's own loopEnd, snapped to the same
-	// beat grid Segment dragging uses. Always writes an explicit loopEnd
-	// onto this Layer, even if the value being displayed/dragged was
-	// inherited from its Section/Composition — dragging is how you give one
-	// specific Layer its own override. Written as a musical position
-	// (bar.beat.offbeat, via secondsToPosString) rather than a length, per
-	// Hans (2026-09-02) — matches loopEnd's own schema type.
-	_buildLoopMarker(layer, loopEndSeconds, info, laneHeight, lane) {
-		const marker = document.createElement("div");
-		marker.className = "loop-marker";
-		marker.title = "Drag to change this Layer's loop end";
-		marker.style.left = `${this._timeToPx(loopEndSeconds, info)}px`;
-		marker.style.height = `${laneHeight}px`;
-		marker.appendChild(document.createElement("span")).className = "loop-marker-dot dot-top";
-		marker.appendChild(document.createElement("span")).className = "loop-marker-dot dot-bottom";
-		marker.appendChild(document.createElement("span")).className = "loop-marker-bar thin";
-		marker.appendChild(document.createElement("span")).className = "loop-marker-bar thick";
+	// --- loop area ---
 
-		marker.addEventListener("pointerdown", (e) => {
+	// What is saved (workstation-state.json, "sectionLoops") and read back: for a Layer whose loop is
+	// switched off, the end it had, { layerId: "4.1.00" }, so that a click can bring it back.
+	getLoopMemory() {
+		return { ...this._loopMemory };
+	}
+
+	applyLoopMemory(memory) {
+		this._loopMemory = {};
+		if (memory && typeof memory === "object") {
+			Object.entries(memory).forEach(([id, value]) => {
+				if (typeof id === "string" && typeof value === "string" && value !== "off") this._loopMemory[id] = value;
+			});
+		}
+		const node = this._getActiveSectionNode();
+		if (node) this._renderSection(node);
+	}
+
+	_announceLoops() {
+		this.dispatchEvent(new CustomEvent("loops-change", { bubbles: true, composed: true }));
+	}
+
+	// Where the end of an inactive loop is shown, and where it returns to when it is switched on: the
+	// end it had (saved), else the one the Section or Composition gives, else the end of the Layer's
+	// content rounded up to a whole bar.
+	_inactiveLoopEnd(layer, sectionNode, compositionNode, info) {
+		const id = layer.attributes.id;
+		const remembered = id ? parsePosition(this._loopMemory[id], info) : NaN;
+		if (Number.isFinite(remembered) && remembered > 0) return remembered;
+		const inherited = readEffectiveLoopEnd(null, sectionNode, compositionNode, info);
+		if (inherited !== null) return inherited;
+		let end = 0;
+		const measure = (length, pos) => {
+			end = Math.max(end, pos + (length ?? info.barDuration));
+		};
+		getOptions(layer).forEach((o) => measure(readLength(o, info), readPos(o, info)));
+		getSegments(layer).forEach((segment) => {
+			const pos = readPos(segment, info);
+			measure(readLength(segment, info), pos);
+			getOptions(segment).forEach((o) => measure(readLength(o, info), pos));
+		});
+		return Math.max(1, Math.ceil(end / info.barDuration - 1e-6)) * info.barDuration;
+	}
+
+	// Switches a Layer's loop off (loopEnd="off", the end saved) or on again (the saved end back).
+	_toggleLoop(layer, sectionNode, compositionNode, info, isActive) {
+		const layerNow = ops.findNodeById(xmlStore.root, layer.id);
+		if (!layerNow) return;
+		const id = layerNow.attributes.id;
+		if (isActive) {
+			const own = layerNow.attributes.loopEnd;
+			const current = readEffectiveLoopEnd(layerNow, sectionNode, compositionNode, info);
+			if (id) this._loopMemory[id] = own !== undefined && own !== "off" ? own : secondsToPosString(current, info, null);
+			xmlStore.updateAttributes(layer.id, { ...layerNow.attributes, loopEnd: "off" });
+		} else {
+			const seconds = this._inactiveLoopEnd(layerNow, sectionNode, compositionNode, info);
+			const remembered = id ? this._loopMemory[id] : null;
+			if (id) delete this._loopMemory[id];
+			const value = remembered && Number.isFinite(parsePosition(remembered, info)) ? remembered : secondsToPosString(seconds, info, null);
+			xmlStore.updateAttributes(layer.id, { ...layerNow.attributes, loopEnd: value });
+		}
+		this._announceLoops();
+	}
+
+	// The loop area of one Layer, drawn in the gap above it (`zone`). Starts at bar 1; dragging the end
+	// hook sets loopEnd (snapped to the grid, and it switches the loop on); a click switches it off or on.
+	_buildLoopArea(layer, sectionNode, compositionNode, info, zone, allLayers) {
+		const effective = readEffectiveLoopEnd(layer, sectionNode, compositionNode, info);
+		const isActive = effective !== null;
+		const endSeconds = isActive ? effective : this._inactiveLoopEnd(layer, sectionNode, compositionNode, info);
+		const x0 = this._timeToPx(0, info);
+		const widthFor = (seconds) => Math.max(8, this._timeToPx(seconds, info) - x0);
+
+		const area = document.createElement("div");
+		area.className = isActive ? "loop-area" : "loop-area inactive";
+		area.style.setProperty("--loop-color", this._trackColor(layer, allLayers));
+		area.style.left = `${x0}px`;
+		area.style.width = `${widthFor(endSeconds)}px`;
+		area.title = isActive ? "Click to switch this Layer's loop off. Drag the right hook to change where it ends." : "Click to switch this Layer's loop on. Drag the right hook to set where it ends.";
+		["loop-line", "loop-hook start", "loop-hook end"].forEach((cls) => {
+			area.appendChild(document.createElement("span")).className = cls;
+		});
+
+		area.addEventListener("pointerdown", (e) => {
 			e.preventDefault();
 			e.stopPropagation();
 			try {
-				marker.setPointerCapture(e.pointerId);
+				area.setPointerCapture(e.pointerId);
 			} catch {}
-			let pendingSeconds = loopEndSeconds;
+			const onEnd = !!e.target.closest(".loop-hook.end");
+			const startX = e.clientX;
+			let dragging = false;
+			let pendingSeconds = endSeconds;
 
 			const onMove = (moveEvt) => {
-				const laneRect = lane.getBoundingClientRect();
-				const rawSeconds = this._pxToTime(moveEvt.clientX - laneRect.left + lane.scrollLeft, info);
+				if (!onEnd) return;
+				if (!dragging && Math.abs(moveEvt.clientX - startX) < 3) return;
+				dragging = true;
+				const rawSeconds = this._pxToTime(moveEvt.clientX - zone.getBoundingClientRect().left, info);
 				const gridBeats = this._effectiveGridBeats(info) || 1;
-				// Floored at one grid unit (not a whole beat) — per Hans
-				// (2026-09-15): "det går inte att dra ... loopEnd till vänster
-				// om 1.2.00 [1 whole beat past bar 1]. Det behöver gå att dra
-				// den ända ner till 1.1.25" (a quarter-beat, i.e. one "1/16"
-				// grid unit, past bar 1 at the default resolution). The old
-				// `Math.max(1, ...)` floor was hardcoded to a whole beat
-				// regardless of the actual grid resolution in use, making the
-				// marker undraggable past that point even at a finer grid.
+				// Never shorter than one grid unit
 				const beatCount = Math.max(gridBeats, Math.round(rawSeconds / info.beatDuration / gridBeats) * gridBeats);
 				pendingSeconds = beatCount * info.beatDuration;
-				marker.style.left = `${this._timeToPx(pendingSeconds, info)}px`;
+				area.style.width = `${widthFor(pendingSeconds)}px`;
+				area.classList.remove("inactive");
 			};
-			const onUp = () => {
-				marker.removeEventListener("pointermove", onMove);
-				marker.removeEventListener("pointerup", onUp);
-				if (pendingSeconds === loopEndSeconds) return;
-				const layerNow = ops.findNodeById(xmlStore.root, layer.id);
-				if (layerNow) {
-					const gridBeats = this._effectiveGridBeats(info);
-					xmlStore.updateAttributes(layer.id, { ...layerNow.attributes, loopEnd: secondsToPosString(pendingSeconds, info, gridBeats) });
+			const finish = (apply) => {
+				area.removeEventListener("pointermove", onMove);
+				area.removeEventListener("pointerup", onUp);
+				area.removeEventListener("pointercancel", onCancel);
+				if (!apply) return;
+				if (!dragging) {
+					this._toggleLoop(layer, sectionNode, compositionNode, info, isActive);
+					return;
 				}
+				const layerNow = ops.findNodeById(xmlStore.root, layer.id);
+				if (!layerNow) return;
+				if (layerNow.attributes.id) delete this._loopMemory[layerNow.attributes.id];
+				const gridBeats = this._effectiveGridBeats(info);
+				xmlStore.updateAttributes(layer.id, { ...layerNow.attributes, loopEnd: secondsToPosString(pendingSeconds, info, gridBeats) });
+				this._announceLoops();
 			};
-			marker.addEventListener("pointermove", onMove);
-			marker.addEventListener("pointerup", onUp);
+			const onUp = () => finish(true);
+			const onCancel = () => finish(false);
+			area.addEventListener("pointermove", onMove);
+			area.addEventListener("pointerup", onUp);
+			area.addEventListener("pointercancel", onCancel);
 		});
+		area.addEventListener("click", (e) => e.stopPropagation());
 
-		return marker;
+		return area;
 	}
 
 	// A bare layer src with no segments: one continuous waveform, as wide as
@@ -3612,16 +3878,23 @@ export class WaSectionView extends HTMLElement {
 	// getBoundingClientRect() (always zero-sized while detached); this
 	// callback hands back the real width from the CSS value this method
 	// itself just set, no layout required.
-	_renderWaveformOnly(lane, rawSrc, heightPx, laneWidth, token, info, offsetSeconds = 0, allowGrow = true, isRepeat = false, explicitLengthSeconds = null, onWidthResolved = null) {
+	_renderWaveformOnly(lane, rawSrc, heightPx, laneWidth, token, info, offsetSeconds = 0, allowGrow = true, isRepeat = false, explicitLengthSeconds = null, onWidthResolved = null, style = null) {
 		const resolvedUrl = resolvePlayableUrl(rawSrc);
 		if (!resolvedUrl) return null;
 
 		const offsetPx = this._timeToPx(offsetSeconds, info);
 		const canvas = document.createElement("canvas");
-		canvas.height = heightPx;
+		canvas.height = style ? Math.max(1, heightPx - 4) : heightPx;
 		canvas.style.position = "absolute";
 		canvas.style.left = `${offsetPx}px`;
-		canvas.style.top = "0";
+		canvas.style.top = style ? "2px" : "0";
+		// A region of its own colour even without a box around it (a Layer or Stinger with a src of its own).
+		if (style) {
+			canvas.style.background = style.fill;
+			canvas.style.border = `1px solid ${style.border}`;
+			canvas.style.borderRadius = "3px";
+			canvas.style.boxSizing = "border-box";
+		}
 		if (isRepeat) canvas.classList.add("loop-repeat");
 
 		const applyWidth = (seconds) => {
@@ -3652,7 +3925,7 @@ export class WaSectionView extends HTMLElement {
 			// performance problem he suspected and asked to test removing
 			// this for exactly that reason. The box itself (and its correct
 			// width, from the decode above) is still shown either way.
-			if (!isRepeat) drawWaveform(canvas, buffer, WAVEFORM_COLOR);
+			if (!isRepeat) drawWaveform(canvas, buffer, style ? style.wave : WAVEFORM_COLOR);
 		});
 		return canvas;
 	}
@@ -3673,12 +3946,13 @@ export class WaSectionView extends HTMLElement {
 	// read-only preview (not separately selectable/draggable; that level of
 	// detail is what opening the Segment is for) so you can see its actual
 	// structure/content without having to open it first.
-	_renderSegmentBox(segment, lane, info, token, extraOffsetSeconds, laneHeight, isRepeat = false) {
+	_renderSegmentBox(segment, lane, info, token, extraOffsetSeconds, laneHeight, isRepeat = false, layerColor = null) {
 		const isOpen = this._openSegmentIds.has(segment.id);
 		const options = getOptions(segment);
+		const segmentColor = this._ownColor(segment) || layerColor;
 
 		if (!isOpen || options.length === 0) {
-			const box = this._renderTimedBox(segment, info, token, "Segment", extraOffsetSeconds, { top: 2, height: laneHeight - 4 }, false, isRepeat);
+			const box = this._renderTimedBox(segment, info, token, "Segment", extraOffsetSeconds, { top: 2, height: laneHeight - 4 }, false, isRepeat, segmentColor);
 
 			if (options.length > 0) {
 				// A segment with no explicit length/src of its own only gets
@@ -3692,9 +3966,10 @@ export class WaSectionView extends HTMLElement {
 						box.style.width = `${optionsEndSeconds * this._pxPerSecond}px`;
 					}
 				}
-				const rowHeight = (laneHeight - 4) / options.length;
+				// Below the name band.
+				const rowHeight = (laneHeight - 4 - BOX_HEAD) / options.length;
 				options.forEach((option, idx) => {
-					this._renderNestedOption(box, option, info, token, 0, { top: idx * rowHeight, height: rowHeight }, false, isRepeat);
+					this._renderNestedOption(box, option, info, token, 0, { top: BOX_HEAD + idx * rowHeight, height: rowHeight }, false, isRepeat, segmentColor);
 				});
 				box.appendChild(this._buildDisclosureButton(segment.id, true));
 			}
@@ -3718,7 +3993,8 @@ export class WaSectionView extends HTMLElement {
 				extraOffsetSeconds + readPos(segment, info),
 				{ top: idx * this._rowHeight + 2, height: this._rowHeight - 4 },
 				true,
-				isRepeat
+				isRepeat,
+				this._ownColor(option) || segmentColor
 			);
 			if (idx === 0) box.appendChild(this._buildDisclosureButton(segment.id, false));
 			lane.appendChild(box);
@@ -3749,7 +4025,7 @@ export class WaSectionView extends HTMLElement {
 	// isRepeat (a closed Segment's own nested-Options preview, called once
 	// per loop-repeat tile — see _renderSegmentBox) skips the waveform draw,
 	// same reasoning/perf fix as _renderTimedBox's own isRepeat handling.
-	_renderNestedOption(segmentBox, option, info, token, offsetSeconds, layout, interactive = false, isRepeat = false) {
+	_renderNestedOption(segmentBox, option, info, token, offsetSeconds, layout, interactive = false, isRepeat = false, parentColor = null) {
 		const explicitLength = readLength(option, info);
 		const srcAttr = findSrcAttribute(xmlStore.schema, option);
 		const resolvedUrl = srcAttr ? resolvePlayableUrl(srcAttr.value) : null;
@@ -3760,6 +4036,14 @@ export class WaSectionView extends HTMLElement {
 		nested.style.top = `${layout.top}px`;
 		nested.style.height = `${layout.height}px`;
 		if (interactive) nested.style.pointerEvents = "auto";
+		// It shows its parent's colour (the box behind it) unless it was given one of its own.
+		const ownColor = this._ownColor(option);
+		let waveColor = segmentBox.style.getPropertyValue("--box-fg") || regionStyle(parentColor).wave; // the box behind it, as it is drawn now
+		if (ownColor) {
+			const own = this._applyBoxColors(nested, ownColor, this._selectedIds.has(option.id));
+			nested.style.background = own.fill;
+			waveColor = own.wave;
+		}
 
 		const applyWidth = (seconds) => {
 			nested.style.width = `${Math.max(seconds * this._pxPerSecond, 4)}px`;
@@ -3788,7 +4072,7 @@ export class WaSectionView extends HTMLElement {
 			if (!canvas) return;
 			canvas.width = Math.max(nested.offsetWidth, 1);
 			canvas.height = Math.max(nested.offsetHeight, 1);
-			drawWaveform(canvas, buffer, "#45b58c");
+			drawWaveform(canvas, buffer, waveColor);
 		});
 		return nested;
 	}
@@ -3853,7 +4137,7 @@ export class WaSectionView extends HTMLElement {
 	// own position) rather than adding a pos this element doesn't use.
 	// isRepeat marks this as one of a looping Layer's repeat-tile echoes
 	// (i>=1), dimmed to distinguish it from the original (i=0) content.
-	_renderTimedBox(node, info, token, kind, extraOffsetSeconds, layout, ignoreOwnPos = false, isRepeat = false) {
+	_renderTimedBox(node, info, token, kind, extraOffsetSeconds, layout, ignoreOwnPos = false, isRepeat = false, color = null) {
 		const pos = (ignoreOwnPos ? 0 : readPos(node, info)) + extraOffsetSeconds;
 		const srcAttr = findSrcAttribute(xmlStore.schema, node);
 		const resolvedUrl = srcAttr ? resolvePlayableUrl(srcAttr.value) : null;
@@ -3867,7 +4151,11 @@ export class WaSectionView extends HTMLElement {
 		box.style.top = `${layout.top}px`;
 		box.style.height = `${layout.height}px`;
 		box.classList.toggle("selected", this._selectedIds.has(node.id));
+		const style = this._applyBoxColors(box, this._ownColor(node) || color, this._selectedIds.has(node.id));
 
+		const head = document.createElement("div");
+		head.className = "box-head";
+		box.appendChild(head);
 		const label = document.createElement("span");
 		label.className = "box-label";
 		label.textContent = this._displayLabel(node, kind);
@@ -3899,8 +4187,8 @@ export class WaSectionView extends HTMLElement {
 				if (explicitLength === null) applyWidth(buffer.duration);
 				if (!canvas) return;
 				canvas.width = Math.max(box.offsetWidth, 1);
-				canvas.height = Math.max(box.offsetHeight, 1);
-				drawWaveform(canvas, buffer, kind === "Option" ? "#45b58c" : WAVEFORM_COLOR);
+				canvas.height = Math.max(box.offsetHeight - BOX_HEAD, 1);
+				drawWaveform(canvas, buffer, style.wave);
 			});
 		}
 
@@ -3968,7 +4256,7 @@ export class WaSectionView extends HTMLElement {
 	// A grip at a closed Segment's, or a Stinger's, right edge — drag to
 	// change its own `length` (a musical fraction, e.g. "2/4"/"3/8"/"7/16" —
 	// see secondsToLengthFractionString), snapped to the same beat grid other
-	// drags use (see _buildLoopMarker).
+	// drags use (see _buildLoopArea).
 	// Positioned via CSS right:0 so it tracks the box's current width even
 	// when that width was grown after the fact to fit nested Options
 	// (_renderSegmentBox's own post-hoc width bump). Per Hans (2026-09-02,
@@ -4415,7 +4703,7 @@ export class WaSectionView extends HTMLElement {
 	// grows to a full row and gets a faint border + "Layer" label, previewing
 	// the Layer that dropping now would create, instead of staying a
 	// barely-visible sliver the way the above/between strips do.
-	_buildDropZone(sectionNode, layers, zoneIndex, info, totalWidth, filler) {
+	_buildDropZone(sectionNode, layers, zoneIndex, info, totalWidth, filler, compositionNode = null) {
 		const isLast = zoneIndex === layers.length;
 		// The section's very first (only) row reserves full row height
 		// permanently, not just while something's being dragged over it —
@@ -4430,6 +4718,9 @@ export class WaSectionView extends HTMLElement {
 		const ghost = document.createElement("div");
 		ghost.className = "segment-ghost";
 		zone.appendChild(ghost);
+
+		// The gap above a Layer holds that Layer's loop area
+		if (!isLast) zone.appendChild(this._buildLoopArea(layers[zoneIndex], sectionNode, compositionNode, info, zone, layers));
 
 		if (isLast) filler.textContent = "Layer";
 		if (isOnlyRow) filler.classList.add("preview-layer");
